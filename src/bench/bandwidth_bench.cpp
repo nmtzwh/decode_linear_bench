@@ -28,6 +28,7 @@
 #include <cstring>
 #include <vector>
 #include <cstdio>
+#include <chrono>
 
 // ---------------------------------------------------------------------------
 // Benchmark fixture data (allocated once per fixture)
@@ -81,6 +82,7 @@ static void BM_GEMV(benchmark::State& state) {
     // Effective bytes read per iteration: the packed B matrix
     // (A and C are negligible for decode shapes — they fit in L1)
     const std::size_t b_bytes = d.b_bytes;
+    double total_ns = 0.0;
 
     for (auto _ : state) {
         // Force B out of all caches so we measure DRAM bandwidth
@@ -95,6 +97,7 @@ static void BM_GEMV(benchmark::State& state) {
 
         double ns = static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+        total_ns += ns;
         state.SetIterationTime(ns * 1e-9);
     }
 
@@ -102,20 +105,14 @@ static void BM_GEMV(benchmark::State& state) {
     state.SetBytesProcessed(
         static_cast<int64_t>(state.iterations()) * static_cast<int64_t>(b_bytes));
 
-    // Custom counter: GB/s
-    double avg_ns = state.GetAggregateReport().real_accumulated.cpu_time /
-                    static_cast<double>(state.iterations()) * 1e9;
-    // GetAggregateReport may not be available; use BytesProcessed instead.
-    // Google Benchmark prints bytes/s automatically — that's our bandwidth.
-
     // Optionally compare against theoretical peak
     const char* peak_env = std::getenv("MINI_DECODE_PEAK_BW");
     if (peak_env) {
         double peak_gbps = std::atof(peak_env);
-        double bw_gbps   = static_cast<double>(b_bytes) / (state.GetAggregateReport().real_accumulated.cpu_time / state.iterations()) / 1e9;
+        double avg_ns = total_ns / static_cast<double>(state.iterations());
+        double bw_gbps = static_cast<double>(b_bytes) / avg_ns;
         state.counters["efficiency_%"] = benchmark::Counter(
             bw_gbps / peak_gbps * 100.0);
-        (void)avg_ns;
     }
 }
 

@@ -3,18 +3,17 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>  // memcpy
+#include <cstdlib>  // posix_memalign, free
 
 // ---------------------------------------------------------------------------
 // BFloat16 type
 // ---------------------------------------------------------------------------
-// GCC >= 12 on AArch64 exposes __bf16 as a native hardware type.
+// On AArch64 we include the system header to provide bfloat16_t (__bf16).
 // On other compilers/platforms we fall back to a uint16_t shell that supports
-// conversation to/from float through bit manipulation.
+// conversion to/from float through bit manipulation.
 
-#if defined(__aarch64__) && defined(__ARM_BF16_FORMAT_ALTERNATIVE) && \
-    (defined(__GNUC__) && __GNUC__ >= 12)
-    // Native __bf16 available — use it directly for intrinsics
-    using bfloat16_t = __bf16;
+#if defined(__aarch64__)
+    #include <arm_bf16.h>
     #define MINI_DECODE_NATIVE_BF16 1
 #else
     // Fallback: opaque uint16_t wrapper
@@ -32,28 +31,45 @@
 
 /// Convert a float32 to bfloat16 (truncate lower 16 bits with rounding).
 inline bfloat16_t f32_to_bf16(float f) {
-#if MINI_DECODE_NATIVE_BF16
-    return (bfloat16_t)f;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_BF16_SCALAR_ARITHMETIC)
+    return vcvth_bf16_f32(f);
 #else
     // Round-to-nearest-even: add round bit, then truncate.
     uint32_t bits;
     std::memcpy(&bits, &f, 4);
+    uint16_t res;
     // Handle NaN
     if ((bits & 0x7FFFFFFF) > 0x7F800000) {
-        return bfloat16_t(static_cast<uint16_t>((bits >> 16) | 0x0040)); // quiet NaN
+        res = static_cast<uint16_t>((bits >> 16) | 0x0040); // quiet NaN
+    } else {
+        uint32_t rounding = 0x00008000 + ((bits >> 16) & 1);
+        bits += rounding;
+        res = static_cast<uint16_t>(bits >> 16);
     }
-    uint32_t rounding = 0x00008000 + ((bits >> 16) & 1);
-    bits += rounding;
-    return bfloat16_t(static_cast<uint16_t>(bits >> 16));
+
+#if MINI_DECODE_NATIVE_BF16
+    bfloat16_t out;
+    std::memcpy(&out, &res, 2);
+    return out;
+#else
+    return bfloat16_t(res);
+#endif
 #endif
 }
 
 /// Convert bfloat16 to float32.
 inline float bf16_to_f32(bfloat16_t bf) {
-#if MINI_DECODE_NATIVE_BF16
-    return (float)bf;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_BF16_SCALAR_ARITHMETIC)
+    return vcvtah_f32_bf16(bf);
 #else
-    uint32_t bits = static_cast<uint32_t>(bf.bits) << 16;
+    uint16_t res;
+#if MINI_DECODE_NATIVE_BF16
+    std::memcpy(&res, &bf, 2);
+#else
+    res = bf.bits;
+#endif
+
+    uint32_t bits = static_cast<uint32_t>(res) << 16;
     float f;
     std::memcpy(&f, &bits, 4);
     return f;
